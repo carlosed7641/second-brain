@@ -10,6 +10,34 @@ la app usa RAG (trocear + embeddings + búsqueda vectorial + recuperar top-k) y 
 directa por SQL para preguntas de metadatos (vencimientos, importes...), que no gasta nada
 de recuperación. Todo corre en local, para un único usuario, sin autenticación.
 
+![Second Brain: chat que responde sobre una póliza de seguro citando el PDF y la página](docs/screenshot.png)
+
+## Descargar para Windows
+
+**[⬇️ Descargar el instalador (última versión)](https://github.com/carlosed7641/second-brain/releases/latest)**
+
+En la página del release, descarga `Second.Brain.Setup.<versión>.exe` y haz doble clic.
+Como el instalador no está firmado, Windows muestra *"Windows protegió tu PC"*: pulsa
+**Más información → Ejecutar de todas formas**. Se instala solo para tu usuario (sin
+permisos de administrador), crea accesos directos en el escritorio y en el menú inicio, y
+abre la app al terminar.
+
+### Requisitos para usar la app
+
+- **Windows 10 u 11 de 64 bits.**
+- **~600 MB de espacio libre**: unos 510 MB de la app instalada, más lo que ocupen tus
+  documentos.
+- **Conexión a internet**: los documentos se guardan en tu equipo, pero las respuestas
+  (Claude) y los embeddings (Voyage) se calculan en la nube.
+- **Dos claves de API**, que la app pide la primera vez que se abre:
+  - [Anthropic](https://console.anthropic.com/settings/keys) (empieza por `sk-ant-`), con
+    saldo en la cuenta.
+  - [Voyage AI](https://dashboard.voyageai.com/organization/api-keys).
+
+No hace falta instalar Node.js, Git ni nada más: el instalador lo incluye todo. Para
+generar el instalador tú mismo desde el código, ve a
+[App de escritorio](#app-de-escritorio-windows).
+
 ## Características
 
 - **Chat a pantalla completa** con varias sesiones (crear, renombrar, borrar), título
@@ -158,7 +186,7 @@ Al arrancar (`instrumentation.ts`), la app aplica las migraciones de base de dat
 
 Second Brain se puede empaquetar como un instalador `.exe` para Windows. La app instalada abre directamente, sin `npm run dev` ni tener el repo, y guarda todos los datos en el equipo.
 
-### Requisitos
+### Requisitos para generar el instalador
 
 - Windows 10/11 de 64 bits.
 - [Node.js](https://nodejs.org) 22 o superior (con npm).
