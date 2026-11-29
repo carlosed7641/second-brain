@@ -73,7 +73,14 @@ export interface MessageRow {
   content: string;
   citations: string | null; // JSON de Citation[]
   usage: string | null; // JSON de TokenUsage
+  error: string | null; // JSON de ChatError si el turno falló
   created_at: string;
+}
+
+/** Error de un turno de chat: texto para el usuario + detalle técnico. */
+export interface ChatError {
+  message: string;
+  detail?: string;
 }
 
 export type MetadataKey =

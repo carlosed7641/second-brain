@@ -1,4 +1,4 @@
-import type { Citation, TokenUsage } from "@/lib/types";
+import type { ChatError, Citation, TokenUsage } from "@/lib/types";
 
 export const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -30,6 +30,7 @@ export interface ChatMessageDTO {
   content: string;
   citations: Citation[] | null;
   usage: TokenUsage | null;
+  error: ChatError | null;
   created_at: string;
 }
 

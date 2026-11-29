@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { BrainIcon, ExternalIcon, SendIcon, SpinnerIcon, UploadIcon } from "./icons";
 import { CategoryIcon } from "./icons";
@@ -16,9 +16,12 @@ import {
 import type { Citation, TokenUsage } from "@/lib/types";
 
 interface Props {
-  sessionId: string | null;
+  /** undefined = la página aún no sabe qué sesión abrir (se muestra skeleton). */
+  sessionId: string | null | undefined;
   onExchange: () => void; // refrescar la lista de sesiones (título nuevo)
   onOpenFiles: () => void;
+  /** La sesión guardada ya no existe (p. ej. se borró): volver a la bienvenida. */
+  onMissing: () => void;
 }
 
 interface Pending {
@@ -31,31 +34,54 @@ interface Pending {
   route: "metadata" | "content" | null;
 }
 
-export default function ChatPane({ sessionId, onExchange, onOpenFiles }: Props) {
-  const { data, mutate } = useSWR<{ session: SessionDTO; messages: ChatMessageDTO[] }>(
+/**
+ * Fallo que el servidor NO llegó a guardar (p. ej. la app no responde). Los
+ * errores normales se guardan como mensaje y vienen del historial.
+ */
+interface Failure {
+  message: string; // en lenguaje natural, para el usuario
+  detail?: string; // texto técnico original
+  question: string | null; // pregunta a mostrar si el servidor no llegó a guardarla
+}
+
+export default function ChatPane({ sessionId, onExchange, onOpenFiles, onMissing }: Props) {
+  const { data, error: loadError, mutate } = useSWR<{ session: SessionDTO; messages: ChatMessageDTO[] }>(
     sessionId ? `/api/sessions/${sessionId}` : null,
     fetcher,
   );
   const messages = data?.messages ?? [];
   const [pending, setPending] = useState<Pending | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
   const [input, setInput] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
-  }, [messages, pending]);
+  }, [messages, pending, failure]);
 
-  useEffect(() => {
+  // Al cambiar de sesión: se resetea el estado durante el render (patrón de React
+  // para "ajustar estado cuando cambia una prop") y se aborta el stream en curso.
+  const [prevSessionId, setPrevSessionId] = useState(sessionId);
+  if (prevSessionId !== sessionId) {
+    setPrevSessionId(sessionId);
     setPending(null);
+    setFailure(null);
     setInput("");
+  }
+  useEffect(() => {
     abortRef.current?.abort();
   }, [sessionId]);
+
+  useEffect(() => {
+    if (loadError && String(loadError.message).startsWith("404")) onMissing();
+  }, [loadError, onMissing]);
 
   const send = useCallback(async () => {
     const question = input.trim();
     if (!question || !sessionId || pending?.streaming) return;
     setInput("");
+    setFailure(null);
     setPending({
       question,
       answer: "",
@@ -68,6 +94,7 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles }: Props) 
 
     const ac = new AbortController();
     abortRef.current = ac;
+    let errInfo: { message: string; detail?: string } | null = null;
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -75,7 +102,14 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles }: Props) 
         body: JSON.stringify({ sessionId, message: question }),
         signal: ac.signal,
       });
-      if (!res.body) throw new Error("Sin respuesta del servidor");
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(
+          body?.error ??
+            "La app tuvo un error interno y no pudo procesar tu pregunta. Inténtalo de nuevo en un momento.",
+        );
+      }
+      if (!res.body) throw new Error("El servidor no devolvió ninguna respuesta.");
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -88,11 +122,17 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles }: Props) 
         buf = lines.pop() ?? "";
         for (const raw of lines) {
           if (!raw.trim()) continue;
-          const ev = JSON.parse(raw) as
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            continue; // línea corrupta: se ignora en vez de romper todo el stream
+          }
+          const ev = parsed as
             | { type: "citations"; citations: Citation[] }
             | { type: "delta"; text: string }
             | { type: "done"; usage: TokenUsage; route: "metadata" | "content" }
-            | { type: "error"; message: string };
+            | { type: "error"; message: string; detail?: string };
           if (ev.type === "citations") {
             setPending((p) => (p ? { ...p, citations: ev.citations } : p));
           } else if (ev.type === "delta") {
@@ -100,21 +140,48 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles }: Props) 
           } else if (ev.type === "done") {
             setPending((p) => (p ? { ...p, usage: ev.usage, route: ev.route } : p));
           } else if (ev.type === "error") {
-            setPending((p) => (p ? { ...p, error: ev.message, streaming: false } : p));
+            errInfo = { message: ev.message, detail: ev.detail };
           }
         }
       }
     } catch (e) {
       if ((e as Error).name !== "AbortError") {
-        setPending((p) => (p ? { ...p, error: (e as Error).message, streaming: false } : p));
+        const msg = (e as Error).message;
+        errInfo = /failed to fetch|network/i.test(msg)
+          ? { message: "No se pudo contactar con el servidor de la app. ¿Sigue en marcha?", detail: msg }
+          : { message: msg };
       }
     } finally {
       setPending((p) => (p ? { ...p, streaming: false } : p));
-      await mutate();
+      const fresh = await mutate();
       onExchange();
+      if (errInfo) {
+        // Si el servidor no llegó a guardar la pregunta, la mostramos igualmente
+        // junto al error para que no "desaparezca".
+        // Si el servidor guardó el error, ya llega en el historial; si no (la app
+        // no respondió), se muestra en local con la pregunta para que no se pierda.
+        const last = fresh?.messages.at(-1);
+        if (!last?.error) {
+          const saved = last?.role === "user" && last.content === question;
+          setFailure({ ...errInfo, question: saved ? null : question });
+        }
+      }
       setTimeout(() => setPending(null), 50);
     }
   }, [input, sessionId, pending, mutate, onExchange]);
+
+  if (sessionId === undefined) {
+    return (
+      <main className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-[60px] shrink-0 items-center border-b border-border bg-surface px-7">
+          <span className="h-4 w-40 animate-pulse rounded bg-border" />
+        </header>
+        <div className="flex-1 bg-background p-7">
+          <MessagesSkeleton />
+        </div>
+      </main>
+    );
+  }
 
   if (!sessionId) {
     return (
@@ -122,17 +189,24 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles }: Props) 
     );
   }
 
-  const showEmpty = messages.length === 0 && !pending;
+  const loading = !data && !loadError;
+  const showEmpty = !loading && messages.length === 0 && !pending && !failure;
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
       <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-border bg-surface px-7">
-        <span className="truncate text-[15px] font-semibold">
-          {data?.session.title ?? "Chat"}
-        </span>
+        {loading ? (
+          <span className="h-4 w-40 animate-pulse rounded bg-border" />
+        ) : (
+          <span className="truncate text-[15px] font-semibold">
+            {data?.session.title ?? "Chat"}
+          </span>
+        )}
       </header>
 
       <div ref={scrollRef} className="flex flex-1 flex-col gap-5 overflow-y-auto bg-background p-7">
+        {loading && <MessagesSkeleton />}
+
         {showEmpty && (
           <div className="m-auto max-w-sm text-center text-sm text-muted">
             Pregunta lo que sea sobre tus documentos. Las respuestas citan la fuente.
@@ -143,12 +217,12 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles }: Props) 
           m.role === "user" ? (
             <UserBubble key={m.id} text={m.content} />
           ) : (
-            <AssistantBubble
-              key={m.id}
-              text={m.content}
-              citations={m.citations ?? []}
-              usage={m.usage}
-            />
+            <Fragment key={m.id}>
+              {m.content && (
+                <AssistantBubble text={m.content} citations={m.citations ?? []} usage={m.usage} />
+              )}
+              {m.error && <ErrorBubble message={m.error.message} detail={m.error.detail} />}
+            </Fragment>
           ),
         )}
 
@@ -163,6 +237,13 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles }: Props) 
               usage={pending.usage}
               route={pending.route}
             />
+          </>
+        )}
+
+        {failure && !pending && (
+          <>
+            {failure.question && <UserBubble text={failure.question} />}
+            <ErrorBubble message={failure.message} detail={failure.detail} />
           </>
         )}
       </div>
@@ -190,6 +271,50 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles }: Props) 
         </button>
       </div>
     </main>
+  );
+}
+
+/** Esqueleto de una conversación mientras se carga el historial. */
+function MessagesSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Cargando conversación" className="flex flex-col gap-5">
+      {[
+        { user: "w-56", lines: ["w-[420px]", "w-[360px]", "w-[240px]"] },
+        { user: "w-40", lines: ["w-[380px]", "w-[300px]"] },
+      ].map((t, i) => (
+        <div key={i} className="flex flex-col gap-5">
+          <div className={`h-11 ${t.user} animate-pulse self-end rounded-[14px_14px_4px_14px] bg-mint`} />
+          <div className="flex max-w-[640px] gap-3">
+            <span className="size-8 shrink-0 animate-pulse rounded-[9px] bg-mint-tint" />
+            <div className="flex flex-col gap-2.5 rounded-[4px_14px_14px_14px] border border-border bg-surface px-4 py-4">
+              {t.lines.map((w, j) => (
+                <span key={j} className={`h-3 max-w-full ${w} animate-pulse rounded bg-border`} />
+              ))}
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ErrorBubble({ message, detail }: { message: string; detail?: string }) {
+  return (
+    <div role="alert" className="flex max-w-[640px] gap-3">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-[9px] bg-red-50 text-red-600">
+        <BrainIcon size={18} />
+      </span>
+      <div className="flex flex-col gap-2 rounded-[4px_14px_14px_14px] border border-red-200 bg-red-50 px-4 py-3.5 text-sm leading-[1.55] text-red-800">
+        <p className="font-semibold">No pude responder a tu pregunta</p>
+        <p>{message}</p>
+        {detail && detail !== message && (
+          <details className="text-xs text-red-700/80">
+            <summary className="cursor-pointer select-none">Detalle técnico</summary>
+            <code className="mt-1 block whitespace-pre-wrap break-all">{detail}</code>
+          </details>
+        )}
+      </div>
+    </div>
   );
 }
 

@@ -1,6 +1,13 @@
 import { getDb } from "./db";
 import { summarizeConversation } from "./claude";
-import type { ChatSessionRow, Citation, MessageRole, MessageRow, TokenUsage } from "./types";
+import type {
+  ChatError,
+  ChatSessionRow,
+  Citation,
+  MessageRole,
+  MessageRow,
+  TokenUsage,
+} from "./types";
 
 /** Helpers de acceso a datos para sesiones de chat y mensajes. */
 
@@ -43,14 +50,15 @@ export interface NewMessage {
   content: string;
   citations?: Citation[] | null;
   usage?: TokenUsage | null;
+  error?: ChatError | null;
 }
 
 export function addMessage(m: NewMessage): MessageRow {
   const id = crypto.randomUUID();
   getDb()
     .prepare(
-      `INSERT INTO messages (id, session_id, role, content, citations, usage)
-       VALUES (@id, @session_id, @role, @content, @citations, @usage)`,
+      `INSERT INTO messages (id, session_id, role, content, citations, usage, error)
+       VALUES (@id, @session_id, @role, @content, @citations, @usage, @error)`,
     )
     .run({
       id,
@@ -59,6 +67,7 @@ export function addMessage(m: NewMessage): MessageRow {
       content: m.content,
       citations: m.citations ? JSON.stringify(m.citations) : null,
       usage: m.usage ? JSON.stringify(m.usage) : null,
+      error: m.error ? JSON.stringify(m.error) : null,
     });
   touchSession(m.session_id);
   return getDb().prepare("SELECT * FROM messages WHERE id = ?").get(id) as MessageRow;
@@ -75,11 +84,14 @@ export function getHistory(sessionId: string, limit = 12): MessageRow[] {
   return rows.reverse();
 }
 
-export function messageCount(sessionId: string): number {
+/** Respuestas del asistente que sí llegaron a producir texto (para el autotitulado). */
+export function answeredCount(sessionId: string): number {
   return (
-    getDb().prepare("SELECT COUNT(*) n FROM messages WHERE session_id = ?").get(sessionId) as {
-      n: number;
-    }
+    getDb()
+      .prepare(
+        "SELECT COUNT(*) n FROM messages WHERE session_id = ? AND role = 'assistant' AND content <> ''",
+      )
+      .get(sessionId) as { n: number }
   ).n;
 }
 
@@ -102,7 +114,8 @@ export async function getPromptContext(sessionId: string): Promise<PromptContext
   const db = getDb();
   const all = db
     .prepare(
-      "SELECT * FROM messages WHERE session_id = ? ORDER BY datetime(created_at) ASC, rowid ASC LIMIT 400",
+      // Los turnos fallidos sin texto solo existen para la UI: no se envían al modelo.
+      "SELECT * FROM messages WHERE session_id = ? AND content <> '' ORDER BY datetime(created_at) ASC, rowid ASC LIMIT 400",
     )
     .all(sessionId) as MessageRow[];
 

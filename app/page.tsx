@@ -21,7 +21,9 @@ const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffec
 
 export default function Home() {
   const { mutate } = useSWRConfig();
-  const [activeId, setActiveId] = useState<string | null>(null);
+  // undefined = aún no se ha leído localStorage (primer render / SSR): se pinta
+  // un skeleton en vez de la bienvenida para que no parpadee al abrir la app.
+  const [activeId, setActiveId] = useState<string | null | undefined>(undefined);
   const [filesOpen, setFilesOpen] = useState(false);
   const { data: filesData } = useSWR<{ files: FileDTO[] }>("/api/files", fetcher);
   const { data: settings, mutate: mutateSettings } = useSWR<SettingsDTO>("/api/settings", fetcher);
@@ -30,12 +32,12 @@ export default function Home() {
   const keysMissing = !!settings && (!settings.anthropic.configured || !settings.voyage.configured);
 
   useIsomorphicLayoutEffect(() => {
-    const saved = localStorage.getItem(LS_KEY);
-    if (saved) setActiveId(saved);
+    setActiveId(localStorage.getItem(LS_KEY));
     if (localStorage.getItem(FILES_OPEN_KEY) === "1") setFilesOpen(true);
   }, []);
 
   useEffect(() => {
+    if (activeId === undefined) return;
     if (activeId) localStorage.setItem(LS_KEY, activeId);
     else localStorage.removeItem(LS_KEY);
   }, [activeId]);
@@ -66,7 +68,7 @@ export default function Home() {
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-background">
       <SessionSidebar
-        activeId={activeId}
+        activeId={activeId ?? null}
         onSelect={setActiveId}
         onNew={newChat}
         onDeleted={(id) => setActiveId((cur) => (cur === id ? null : cur))}
@@ -80,6 +82,7 @@ export default function Home() {
         sessionId={activeId}
         onExchange={() => mutate("/api/sessions")}
         onOpenFiles={() => setFilesOpen(true)}
+        onMissing={() => setActiveId(null)}
       />
 
       {filesOpen && <FileBrowser onClose={() => setFilesOpen(false)} />}

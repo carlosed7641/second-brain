@@ -107,6 +107,12 @@ const MIGRATIONS: string[] = [
     ALTER TABLE chat_sessions ADD COLUMN summary TEXT;
     ALTER TABLE chat_sessions ADD COLUMN summary_upto INTEGER NOT NULL DEFAULT 0;
   `,
+
+  // 4 — error de un turno fallido (JSON {message, detail}); se muestra en la UI
+  // pero nunca se envía al modelo como historial.
+  /* sql */ `
+    ALTER TABLE messages ADD COLUMN error TEXT;
+  `,
 ];
 
 function applyMigrations(db: DB): void {
@@ -131,8 +137,18 @@ function createDb(): DB {
   return db;
 }
 
+// La conexión se reutiliza entre recargas en caliente (globalThis), pero este
+// módulo sí se recarga: al hacerlo se aplican las migraciones nuevas sobre la
+// conexión existente, sin tener que reiniciar `npm run dev`.
+let migrationsChecked = false;
+
 export function getDb(): DB {
-  if (!g.__sbDb) g.__sbDb = createDb();
+  if (!g.__sbDb) {
+    g.__sbDb = createDb();
+  } else if (!migrationsChecked) {
+    applyMigrations(g.__sbDb);
+  }
+  migrationsChecked = true;
   return g.__sbDb;
 }
 

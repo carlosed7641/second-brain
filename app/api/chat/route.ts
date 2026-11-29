@@ -1,11 +1,12 @@
 import { NextRequest } from "next/server";
 import type Anthropic from "@anthropic-ai/sdk";
-import { addMessage, getPromptContext, getSession, messageCount, renameSession } from "@/lib/chat";
+import { addMessage, answeredCount, getPromptContext, getSession, renameSession } from "@/lib/chat";
 import { findFilesByKeyword, hybridSearch } from "@/lib/retrieve";
 import { assembleContext, assembleMetadataContext, buildUserTurn } from "@/lib/context";
 import { classifyQuestion } from "@/lib/classify";
 import { queryMetadata } from "@/lib/metadata";
 import { generateTitle, streamAnswer } from "@/lib/claude";
+import { friendlyError } from "@/lib/errors";
 import type { Citation, TokenUsage } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -17,7 +18,7 @@ export const dynamic = "force-dynamic";
  *   {"type":"citations","citations":[...]}
  *   {"type":"delta","text":"..."}   (repetido)
  *   {"type":"done","usage":{...}}
- *   {"type":"error","message":"..."}
+ *   {"type":"error","message":"...","detail":"..."}  (message en lenguaje natural)
  */
 export async function POST(req: NextRequest) {
   let body: { sessionId?: string; message?: string; fileId?: string };
@@ -36,8 +37,27 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: "Sesión no encontrada" }, { status: 404 });
   }
 
-  const isFirstTurn = messageCount(sessionId) === 0;
-  const { summary, recent } = await getPromptContext(sessionId);
+  const encoder = new TextEncoder();
+  const line = (obj: unknown) => encoder.encode(JSON.stringify(obj) + "\n");
+
+  // "Primer turno" = aún no hay ninguna respuesta con texto: así un chat cuyo
+  // primer intento falló también recibe título cuando por fin responde.
+  const isFirstTurn = answeredCount(sessionId) === 0;
+  let ctx: Awaited<ReturnType<typeof getPromptContext>>;
+  try {
+    ctx = await getPromptContext(sessionId);
+  } catch (err) {
+    // Resumir turnos viejos usa el modelo barato: si falla (p. ej. clave inválida)
+    // se avisa al usuario por el mismo canal NDJSON en vez de un 500 opaco.
+    console.error("[api/chat] contexto:", err);
+    const error = friendlyError(err);
+    addMessage({ session_id: sessionId, role: "user", content: message });
+    addMessage({ session_id: sessionId, role: "assistant", content: "", error });
+    return new Response(line({ type: "error", ...error }), {
+      headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+  const { summary, recent } = ctx;
   addMessage({ session_id: sessionId, role: "user", content: message });
 
   // Ruta: metadatos (SQL directo, sin embeddings) vs contenido (RAG híbrido).
@@ -112,9 +132,6 @@ export async function POST(req: NextRequest) {
     { role: "user", content: buildUserTurn(message, contextText) },
   ];
 
-  const encoder = new TextEncoder();
-  const line = (obj: unknown) => encoder.encode(JSON.stringify(obj) + "\n");
-
   const stream = new ReadableStream({
     async start(controller) {
       controller.enqueue(line({ type: "citations", citations }));
@@ -152,10 +169,17 @@ export async function POST(req: NextRequest) {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.error("[api/chat] stream:", msg);
-        if (full) {
-          addMessage({ session_id: sessionId, role: "assistant", content: full, citations });
-        }
-        controller.enqueue(line({ type: "error", message: msg }));
+        // Se guarda siempre (aunque no haya texto) para que el error siga
+        // visible al recargar; el texto parcial, si lo hay, se conserva.
+        const error = friendlyError(err);
+        addMessage({
+          session_id: sessionId,
+          role: "assistant",
+          content: full,
+          citations: full ? citations : null,
+          error,
+        });
+        controller.enqueue(line({ type: "error", ...error }));
       } finally {
         controller.close();
       }
