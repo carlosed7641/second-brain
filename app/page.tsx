@@ -6,7 +6,7 @@ import SessionSidebar from "@/components/SessionSidebar";
 import ChatPane from "@/components/ChatPane";
 import FileBrowser from "@/components/FileBrowser";
 import SettingsModal from "@/components/SettingsModal";
-import { fetcher, type FileDTO, type SettingsDTO } from "@/components/lib";
+import { DRAFT_SESSION, fetcher, type FileDTO, type SettingsDTO } from "@/components/lib";
 
 const LS_KEY = "sb.activeSession";
 const FILES_OPEN_KEY = "sb.filesOpen";
@@ -47,12 +47,8 @@ export default function Home() {
     else localStorage.removeItem(FILES_OPEN_KEY);
   }, [filesOpen]);
 
-  const newChat = useCallback(async () => {
-    const res = await fetch("/api/sessions", { method: "POST" });
-    const { session } = await res.json();
-    await mutate("/api/sessions");
-    setActiveId(session.id);
-  }, [mutate]);
+  // Abre un borrador local (no toca la BD). Si ya estás en uno vacío, no hace nada.
+  const newChat = useCallback(() => setActiveId(DRAFT_SESSION), []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -83,6 +79,7 @@ export default function Home() {
         onExchange={() => mutate("/api/sessions")}
         onOpenFiles={() => setFilesOpen(true)}
         onMissing={() => setActiveId(null)}
+        onCreated={(id) => setActiveId(id)}
       />
 
       {filesOpen && <FileBrowser onClose={() => setFilesOpen(false)} />}

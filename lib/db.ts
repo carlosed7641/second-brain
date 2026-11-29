@@ -113,6 +113,13 @@ const MIGRATIONS: string[] = [
   /* sql */ `
     ALTER TABLE messages ADD COLUMN error TEXT;
   `,
+
+  // 5 — limpieza: los chats ya no se crean vacíos (nacen con el primer mensaje);
+  // se borran los que quedaron sin mensajes de antes.
+  /* sql */ `
+    DELETE FROM chat_sessions
+    WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = chat_sessions.id);
+  `,
 ];
 
 function applyMigrations(db: DB): void {

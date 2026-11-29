@@ -1,5 +1,11 @@
 import type { ChatError, Citation, TokenUsage } from "@/lib/types";
 
+/**
+ * Id de un chat nuevo que aún no existe en la BD: se crea en el servidor al
+ * enviar el primer mensaje, así nunca se guardan chats vacíos.
+ */
+export const DRAFT_SESSION = "draft";
+
 export const fetcher = async (url: string) => {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${r.status} ${url}`);

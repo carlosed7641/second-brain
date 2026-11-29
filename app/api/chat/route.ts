@@ -1,6 +1,13 @@
 import { NextRequest } from "next/server";
 import type Anthropic from "@anthropic-ai/sdk";
-import { addMessage, answeredCount, getPromptContext, getSession, renameSession } from "@/lib/chat";
+import {
+  addMessage,
+  answeredCount,
+  createSession,
+  getPromptContext,
+  getSession,
+  renameSession,
+} from "@/lib/chat";
 import { findFilesByKeyword, hybridSearch } from "@/lib/retrieve";
 import { assembleContext, assembleMetadataContext, buildUserTurn } from "@/lib/context";
 import { classifyQuestion } from "@/lib/classify";
@@ -13,8 +20,10 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * POST /api/chat  { sessionId, message, fileId? }
- * Devuelve NDJSON en streaming:
+ * POST /api/chat  { sessionId?, message, fileId? }
+ * Sin sessionId la sesión se crea aquí, junto con el primer mensaje: así nunca
+ * quedan chats vacíos en la BD. Devuelve NDJSON en streaming:
+ *   {"type":"session","id":"..."}  (solo si la sesión se acaba de crear)
  *   {"type":"citations","citations":[...]}
  *   {"type":"delta","text":"..."}   (repetido)
  *   {"type":"done","usage":{...}}
@@ -28,17 +37,22 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: "JSON inválido" }, { status: 400 });
   }
 
-  const sessionId = body.sessionId?.trim();
   const message = body.message?.trim();
-  if (!sessionId || !message) {
-    return Response.json({ error: "Faltan sessionId o message" }, { status: 400 });
+  if (!message) {
+    return Response.json({ error: "Falta message" }, { status: 400 });
   }
-  if (!getSession(sessionId)) {
+  const requestedId = body.sessionId?.trim();
+  if (requestedId && !getSession(requestedId)) {
     return Response.json({ error: "Sesión no encontrada" }, { status: 404 });
   }
+  const created = !requestedId;
+  const sessionId = requestedId || createSession().id;
 
   const encoder = new TextEncoder();
-  const line = (obj: unknown) => encoder.encode(JSON.stringify(obj) + "\n");
+  const json = (obj: unknown) => JSON.stringify(obj) + "\n";
+  const line = (obj: unknown) => encoder.encode(json(obj));
+  // Primer evento cuando la sesión es nueva, para que el cliente sepa su id.
+  const sessionEvent = created ? json({ type: "session", id: sessionId }) : "";
 
   // "Primer turno" = aún no hay ninguna respuesta con texto: así un chat cuyo
   // primer intento falló también recibe título cuando por fin responde.
@@ -53,7 +67,7 @@ export async function POST(req: NextRequest) {
     const error = friendlyError(err);
     addMessage({ session_id: sessionId, role: "user", content: message });
     addMessage({ session_id: sessionId, role: "assistant", content: "", error });
-    return new Response(line({ type: "error", ...error }), {
+    return new Response(sessionEvent + json({ type: "error", ...error }), {
       headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" },
     });
   }
@@ -134,6 +148,7 @@ export async function POST(req: NextRequest) {
 
   const stream = new ReadableStream({
     async start(controller) {
+      if (sessionEvent) controller.enqueue(encoder.encode(sessionEvent));
       controller.enqueue(line({ type: "citations", citations }));
       let full = "";
       try {

@@ -1,11 +1,12 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import { BrainIcon, ExternalIcon, SendIcon, SpinnerIcon, UploadIcon } from "./icons";
 import { CategoryIcon } from "./icons";
 import InboxLink from "./InboxLink";
 import {
+  DRAFT_SESSION,
   estimateCostUSD,
   fetcher,
   fmtUSD,
@@ -22,6 +23,8 @@ interface Props {
   onOpenFiles: () => void;
   /** La sesión guardada ya no existe (p. ej. se borró): volver a la bienvenida. */
   onMissing: () => void;
+  /** El borrador se convirtió en un chat real al enviar el primer mensaje. */
+  onCreated: (id: string) => void;
 }
 
 interface Pending {
@@ -44,9 +47,19 @@ interface Failure {
   question: string | null; // pregunta a mostrar si el servidor no llegó a guardarla
 }
 
-export default function ChatPane({ sessionId, onExchange, onOpenFiles, onMissing }: Props) {
-  const { data, error: loadError, mutate } = useSWR<{ session: SessionDTO; messages: ChatMessageDTO[] }>(
-    sessionId ? `/api/sessions/${sessionId}` : null,
+type SessionData = { session: SessionDTO; messages: ChatMessageDTO[] };
+
+export default function ChatPane({
+  sessionId,
+  onExchange,
+  onOpenFiles,
+  onMissing,
+  onCreated,
+}: Props) {
+  const isDraft = sessionId === DRAFT_SESSION;
+  const { mutate: globalMutate } = useSWRConfig();
+  const { data, error: loadError, mutate } = useSWR<SessionData>(
+    sessionId && !isDraft ? `/api/sessions/${sessionId}` : null,
     fetcher,
   );
   const messages = data?.messages ?? [];
@@ -95,11 +108,12 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles, onMissing
     const ac = new AbortController();
     abortRef.current = ac;
     let errInfo: { message: string; detail?: string } | null = null;
+    let createdId: string | null = null; // si el servidor creó el chat (borrador)
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sessionId, message: question }),
+        body: JSON.stringify({ sessionId: isDraft ? undefined : sessionId, message: question }),
         signal: ac.signal,
       });
       if (!res.ok) {
@@ -132,8 +146,11 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles, onMissing
             | { type: "citations"; citations: Citation[] }
             | { type: "delta"; text: string }
             | { type: "done"; usage: TokenUsage; route: "metadata" | "content" }
-            | { type: "error"; message: string; detail?: string };
-          if (ev.type === "citations") {
+            | { type: "error"; message: string; detail?: string }
+            | { type: "session"; id: string };
+          if (ev.type === "session") {
+            createdId = ev.id;
+          } else if (ev.type === "citations") {
             setPending((p) => (p ? { ...p, citations: ev.citations } : p));
           } else if (ev.type === "delta") {
             setPending((p) => (p ? { ...p, answer: p.answer + ev.text } : p));
@@ -153,11 +170,14 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles, onMissing
       }
     } finally {
       setPending((p) => (p ? { ...p, streaming: false } : p));
-      const fresh = await mutate();
+      // Borrador recién creado: se precarga su historial en la caché de SWR
+      // antes de cambiar de sesión, para que no aparezca el skeleton.
+      const fresh = createdId
+        ? await globalMutate<SessionData>(`/api/sessions/${createdId}`, fetcher(`/api/sessions/${createdId}`)).catch(() => undefined)
+        : await mutate();
       onExchange();
-      if (errInfo) {
-        // Si el servidor no llegó a guardar la pregunta, la mostramos igualmente
-        // junto al error para que no "desaparezca".
+      if (createdId) onCreated(createdId);
+      if (errInfo && !createdId) {
         // Si el servidor guardó el error, ya llega en el historial; si no (la app
         // no respondió), se muestra en local con la pregunta para que no se pierda.
         const last = fresh?.messages.at(-1);
@@ -168,7 +188,7 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles, onMissing
       }
       setTimeout(() => setPending(null), 50);
     }
-  }, [input, sessionId, pending, mutate, onExchange]);
+  }, [input, sessionId, isDraft, pending, mutate, globalMutate, onExchange, onCreated]);
 
   if (sessionId === undefined) {
     return (
@@ -189,7 +209,7 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles, onMissing
     );
   }
 
-  const loading = !data && !loadError;
+  const loading = !isDraft && !data && !loadError;
   const showEmpty = !loading && messages.length === 0 && !pending && !failure;
 
   return (
@@ -199,7 +219,7 @@ export default function ChatPane({ sessionId, onExchange, onOpenFiles, onMissing
           <span className="h-4 w-40 animate-pulse rounded bg-border" />
         ) : (
           <span className="truncate text-[15px] font-semibold">
-            {data?.session.title ?? "Chat"}
+            {isDraft ? "Nuevo chat" : (data?.session.title ?? "Chat")}
           </span>
         )}
       </header>
