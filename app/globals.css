@@ -30,6 +30,32 @@
   --color-mint-border: var(--mint-border);
   --color-mint-tint: var(--mint-tint);
   --font-sans: var(--font-sans), system-ui, -apple-system, sans-serif;
+
+  /* Animaciones de entrada suaves (se usan con `motion-safe:` para respetar
+     "reducir movimiento" del sistema). */
+  --animate-drawer-in: drawer-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-fade-in: fade-in 180ms ease-out;
+  --animate-modal-in: modal-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* El panel entra desde la derecha "empujando" el chat: se anima el margen
+     (no el ancho) para que su contenido no se reacomode durante la animación. */
+  @keyframes drawer-in {
+    from {
+      margin-right: -24rem;
+      opacity: 0;
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes modal-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.98);
+    }
+  }
 }
 
 body {

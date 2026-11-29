@@ -111,14 +111,14 @@ export default function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(18,40,30,0.32)] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(18,40,30,0.32)] p-4 motion-safe:animate-fade-in"
       onMouseDown={(e) => {
         if (!required && e.target === e.currentTarget) onClose();
       }}
     >
       <form
         onSubmit={save}
-        className="flex w-full max-w-[460px] flex-col gap-5 rounded-2xl border border-border bg-surface p-6 shadow-[0_12px_40px_rgba(20,40,30,0.18)]"
+        className="flex w-full max-w-[460px] flex-col gap-5 rounded-2xl border border-border bg-surface p-6 shadow-[0_12px_40px_rgba(20,40,30,0.18)] motion-safe:animate-modal-in"
       >
         <div className="flex items-start gap-3">
           <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-mint-tint text-primary">

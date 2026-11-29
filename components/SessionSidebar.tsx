@@ -3,6 +3,7 @@
 import { useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { BrainIcon, FolderIcon, PlusIcon, SettingsIcon, TrashIcon } from "./icons";
+import ConfirmDialog from "./ConfirmDialog";
 import { fetcher, type SessionDTO } from "./lib";
 
 interface Props {
@@ -31,11 +32,22 @@ export default function SessionSidebar({
   const sessions = data?.sessions ?? [];
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  // Chat pendiente de confirmar su borrado (abre el diálogo).
+  const [toDelete, setToDelete] = useState<SessionDTO | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
-  async function remove(id: string) {
-    await fetch(`/api/sessions/${id}`, { method: "DELETE" });
-    await mutate();
-    onDeleted(id);
+  async function confirmRemove() {
+    if (!toDelete) return;
+    const id = toDelete.id;
+    setDeleting(true);
+    try {
+      await fetch(`/api/sessions/${id}`, { method: "DELETE" });
+      await mutate();
+      onDeleted(id);
+    } finally {
+      setDeleting(false);
+      setToDelete(null);
+    }
   }
 
   async function rename(id: string) {
@@ -123,7 +135,7 @@ export default function SessionSidebar({
                       {s.title}
                     </button>
                     <button
-                      onClick={() => remove(s.id)}
+                      onClick={() => setToDelete(s)}
                       className="mr-1 hidden shrink-0 rounded p-1 text-faint hover:text-primary-strong group-hover:block"
                       title="Borrar chat"
                     >
@@ -149,6 +161,17 @@ export default function SessionSidebar({
         <span className="flex-1 font-medium">Archivos</span>
         <span className="text-xs text-faint">{fileCount} docs</span>
       </button>
+
+      {toDelete && (
+        <ConfirmDialog
+          title="¿Eliminar sesión?"
+          message="Esta sesión se eliminará de forma permanente. Esto no se puede deshacer."
+          confirmLabel="Eliminar"
+          busy={deleting}
+          onConfirm={confirmRemove}
+          onCancel={() => setToDelete(null)}
+        />
+      )}
     </aside>
   );
 }

@@ -131,7 +131,7 @@ export default function FileBrowser({ onClose }: { onClose: () => void }) {
 
   return (
     <section
-      className="flex w-96 shrink-0 flex-col border-l border-border bg-surface"
+      className="flex w-96 shrink-0 flex-col border-l border-border bg-surface motion-safe:animate-drawer-in"
       onDragOver={(e) => {
         if (!e.dataTransfer.types.includes("Files")) return; // solo archivos del Finder
         e.preventDefault();
